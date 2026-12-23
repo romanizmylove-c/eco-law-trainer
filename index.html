@@ -75,6 +75,9 @@ p,h1,h2,h3{margin:0}
 .primary:hover:not(:disabled){filter:brightness(.93)}
 .primary:disabled{opacity:.5}
 .full{width:100%;margin-top:17px}
+.own-size{justify-content:flex-start;margin:12px 0}
+.own-size input{width:120px}
+.result-remaining{margin-top:16px}
 .resume{border:1px solid var(--edge);background:var(--surface);padding:11px 17px;border-radius:14px;margin-bottom:22px}
 .footer{margin-top:29px;padding-block:16px 21px;border-top:1px solid var(--edge);display:flex;justify-content:space-between;gap:15px;font-size:.83rem;color:var(--muted)}
 .work{max-width:880px;margin-inline:auto}
@@ -165,6 +168,7 @@ const topicIds = Object.keys(topics);
 const questionById = new Map([...questions, ...retiredQuestions].map(question => [question.id, question]));
 const activeQuestionIds = new Set(questions.map(question => question.id));
 const sizes = [5, 10, 15, 20, 30, 40, 50, "all"];
+const maxSize = questions.length;
 const storageKey = "eco-law-trainer-v1";
 const main = document.querySelector("#main");
 const themeButton = document.querySelector("#theme");
@@ -182,6 +186,7 @@ const state = {
 };
 if (state.session?.items.some(item => !questionById.has(item.id))) state.session = null;
 migrateMistakes(state);
+restoreAnswered(state, saved?.answeredIds);
 
 function activeId(id) {
   return Object.hasOwn(mergedQuestions, id) ? mergedQuestions[id] : id;
@@ -194,6 +199,21 @@ function migrateMistakes(data) {
     if (activeQuestionIds.has(target)) mistakes[target] = Math.max(mistakes[target] ?? 0, streak);
   }
   data.mistakes = mistakes;
+}
+
+function restoreAnswered(data, savedIds) {
+  const priorTest = data.session?.mode === "test" ? data.session.items : [];
+  const ids = savedIds ?? priorTest.filter(item => item.choice !== null).map(item => item.id);
+  data.answeredIds = [...new Set(ids.map(activeId).filter(id => activeQuestionIds.has(id)))];
+}
+
+function validSize(size) {
+  return size === "all" || (Number.isSafeInteger(size) && size >= 1 && size <= maxSize);
+}
+
+function validTopics(selection) {
+  return Array.isArray(selection) && selection.every(topic => topicIds.includes(topic))
+    && new Set(selection).size === selection.length;
 }
 
 function exportProgress() {
@@ -225,19 +245,23 @@ function validBackup(data) {
   if (data?.app !== "eco-law-trainer" || data.version !== 1 || !record(data.state)) return false;
   const backup = data.state;
   if (!["light","dark"].includes(backup.theme) || ![2,3,4,5].includes(backup.threshold)
-      || !sizes.includes(backup.size) || !Array.isArray(backup.topics)
-      || !backup.topics.every(topic => topicIds.includes(topic))
-      || new Set(backup.topics).size !== backup.topics.length) return false;
+      || !validSize(backup.size) || !validTopics(backup.topics)) return false;
   if (!record(backup.mistakes) || !Object.entries(backup.mistakes)
       .every(([id, streak]) => questionById.has(id) && natural(streak))) return false;
   if (!record(backup.stats) || !Object.entries(backup.stats).every(([topic, totals]) =>
     topicIds.includes(topic) && record(totals) && natural(totals.total) && natural(totals.correct)
     && totals.correct <= totals.total)) return false;
+  if (backup.answeredIds !== undefined && (!Array.isArray(backup.answeredIds)
+      || backup.answeredIds.length > questionById.size
+      || !backup.answeredIds.every(id => questionById.has(id)))) return false;
   if (backup.session === null) return true;
   const session = backup.session;
   if (!record(session) || !["test","bank"].includes(session.mode) || !Array.isArray(session.items)
       || !session.items.length || session.items.length > questionById.size
       || !natural(session.index) || session.index > session.items.length) return false;
+  if (session.selection !== undefined && (!record(session.selection)
+      || !validTopics(session.selection.topics) || !session.selection.topics.length
+      || !validSize(session.selection.size))) return false;
   return session.items.every((item, index) => {
     if (!record(item) || !questionById.has(item.id) || typeof item.mastered !== "boolean") return false;
     const question = questionById.get(item.id);
@@ -266,6 +290,7 @@ async function importProgress(file) {
     state[key] = data.state[key];
   }
   migrateMistakes(state);
+  restoreAnswered(state, data.state.answeredIds);
   save();
   render();
   const status = main.querySelector("#transfer-status");
@@ -300,8 +325,31 @@ function pick(items, count) {
   return shuffle(items).slice(0, count);
 }
 
-function numberOf(pool) {
-  return state.size === "all" ? pool.length : Math.min(pool.length, state.size);
+function numberOf(pool, size) {
+  return size === "all" ? pool.length : Math.min(pool.length, size);
+}
+
+function topicPool(selection) {
+  return questions.filter(question => selection.includes(question.topic));
+}
+
+function remainingQuestions(pool) {
+  const answered = new Set(state.answeredIds);
+  return pool.filter(question => !answered.has(question.id));
+}
+
+function currentTestSelection() {
+  const { selection, items } = state.session;
+  return selection ?? {
+    topics: [...new Set(items.map(item => questionById.get(item.id).topic))],
+    size: items.length
+  };
+}
+
+function startSelection(selection, restart = false) {
+  const pool = topicPool(selection.topics);
+  const available = restart ? pool : remainingQuestions(pool);
+  start(pick(available, numberOf(available, selection.size)), "test", selection, restart ? pool : []);
 }
 
 function questionWord(n) {
@@ -333,7 +381,11 @@ function ongoing() {
 }
 
 function resumeBanner() {
-  if (!ongoing()) return "";
+  if (!ongoing()) {
+    return state.session?.mode === "test"
+      ? '<div class="resume row"><span class="small quiet">Последний тест завершён</span><button class="subtle" data-nav="quiz">Открыть результат →</button></div>'
+      : "";
+  }
   const { index, items, mode } = state.session;
   const label = mode === "bank" ? "Повторение ошибок" : "Текущий тест";
   return `<div class="resume row"><span class="small quiet">${label} · вопрос ${index + 1} из ${items.length}</span>
@@ -356,9 +408,16 @@ function updateHeader() {
   }
 }
 
+function startLabel(count) {
+  const label = ongoing() ? "Начать новый тест" : "Начать тест";
+  return label + (count ? " · " + count : "") + " →";
+}
+
 function setup() {
-  const pool = questions.filter(question => state.topics.includes(question.topic));
-  const count = numberOf(pool);
+  const pool = topicPool(state.topics);
+  const remaining = remainingQuestions(pool);
+  const count = numberOf(remaining, state.size);
+  const restart = pool.length && !remaining.length;
   const allTopics = state.topics.length === topicIds.length;
   return `<section class="hero" aria-labelledby="hero-title">
     <div class="orbit" aria-hidden="true"><div class="orb"></div></div>
@@ -378,8 +437,14 @@ function setup() {
       <h2 id="count-heading">Количество заданий</h2>
       <div class="chips" role="group" aria-label="Количество заданий">${sizes.map(size => `<button class="chip" data-size="${size}"
         aria-pressed="${state.size === size}" ${!pool.length || (size !== "all" && size > pool.length) ? "disabled" : ""}>${size === "all" ? "Все" : size}</button>`).join("")}</div>
-      <p class="quiet small" aria-live="polite">${pool.length ? "Доступно по выбранным темам · " + questionCount(pool.length) : "Выберите хотя бы одну тему."}</p>
-      <button class="primary full" data-action="start" ${!count ? "disabled" : ""}>${ongoing() ? "Начать новый тест" : "Начать тест"}${count ? " · " + count : ""} →</button>
+      <label class="row small own-size">Своё количество
+        <input class="select" id="custom-size" type="number" min="1" max="${maxSize}" step="1" inputmode="numeric"
+          value="${state.size === "all" ? "" : state.size}" placeholder="От 1 до ${maxSize}">
+      </label>
+      <p class="quiet small" aria-live="polite">${pool.length ? "Осталось без повторений · " + questionCount(remaining.length) + " из " + pool.length : "Выберите хотя бы одну тему."}</p>
+      ${restart
+        ? '<button class="primary full" data-action="restart-setup">Начать выбранные темы заново →</button>'
+        : `<button class="primary full" data-action="start" ${!count ? "disabled" : ""}>${startLabel(count)}</button>`}
     </section>
   </div>${resumeBanner()}`;
 }
@@ -478,6 +543,10 @@ function result() {
   const scored = items.filter(item => isScored(questionById.get(item.id), item));
   const errors = scored.filter(item => item.choice !== answerIndex(questionById.get(item.id)));
   const reviewed = items.length - scored.length;
+  const selection = state.session.mode === "test" ? currentTestSelection() : null;
+  const available = selection ? remainingQuestions(topicPool(selection.topics)) : [];
+  const remaining = available.length;
+  const nextCount = selection ? numberOf(available, selection.size) : 0;
   return `<section class="view work"><div class="eyebrow">Тест завершён</div>
     <h1 tabindex="-1" id="result-title">Результат</h1>
     <p class="intro">${scored.length ? `${scored.length - errors.length} из ${scored.length} верно` : "Оцениваемых заданий в этом тесте нет"}${reviewed ? " · без оценки " + reviewed : ""}</p>
@@ -490,7 +559,13 @@ function result() {
         ${question.note ? `<p class="quiet small">${h(question.note)}</p>` : ""}
         <p class="small">${sourceLink(question)}</p></details>`;
     }).join("")}</div>` : ""}
-    <div class="result-buttons"><button class="primary" data-nav="setup">Настроить новый тест</button>
+    ${selection ? `<p class="quiet small result-remaining">${remaining
+      ? "Осталось без повторений · " + questionCount(remaining)
+      : "Все вопросы по выбранным темам пройдены."}</p>` : ""}
+    <div class="result-buttons">
+      ${nextCount ? `<button class="primary" data-action="next-test">Следующий тест · ${nextCount} →</button>`
+        : selection ? '<button class="primary" data-action="restart-test">Начать эти темы заново →</button>' : ""}
+      <button class="ghost" data-nav="setup">Настроить новый тест</button>
       <button class="ghost" data-nav="bank">Банк ошибок →</button></div></div></section>`;
 }
 
@@ -506,12 +581,17 @@ function navigate(newView, focusSelector) {
   render(focusSelector);
 }
 
-function start(pool, mode) {
+function start(pool, mode, selection, restartPool = []) {
   if (!pool.length) return;
   if (ongoing() && !window.confirm("Заменить текущий тест? Уже данные ответы останутся в статистике и банке ошибок.")) return;
+  if (restartPool.length) {
+    const resetIds = new Set(restartPool.map(question => question.id));
+    state.answeredIds = state.answeredIds.filter(id => !resetIds.has(id));
+  }
   state.session = {
     index: 0,
     mode,
+    ...(selection ? {selection} : {}),
     items: pool.map(question => ({
       id: question.id, order: shuffle(question.options.map((_, option) => option)), choice: null, mastered: false
     }))
@@ -527,6 +607,9 @@ function choose(choice) {
   const question = questionById.get(item.id);
   const { topic } = question;
   const id = activeId(item.id);
+  if (state.session.mode === "test" && activeQuestionIds.has(id) && !state.answeredIds.includes(id)) {
+    state.answeredIds.push(id);
+  }
   if (question.scanAnswer !== undefined) item.scoredWithScan = true;
   if (question.review) {
     save();
@@ -561,8 +644,6 @@ function editSetup(button) {
   } else {
     state.size = button.dataset.size === "all" ? "all" : Number(button.dataset.size);
   }
-  const available = questions.filter(question => state.topics.includes(question.topic)).length;
-  if (state.size !== "all" && available && state.size > available) state.size = "all";
   save();
   const key = button.dataset.topic ? "topic" : button.dataset.size ? "size" : "action";
   render(`[data-${key}="${button.dataset[key]}"]`);
@@ -582,9 +663,10 @@ document.addEventListener("click", event => {
     choose(Number(answer));
   } else if (button.dataset.topic || button.dataset.size || action === "all-topics") {
     editSetup(button);
-  } else if (action === "start") {
-    const pool = questions.filter(question => state.topics.includes(question.topic));
-    start(pick(pool, numberOf(pool)), "test");
+  } else if (action === "start" || action === "restart-setup") {
+    startSelection({topics: [...state.topics], size: state.size}, action === "restart-setup");
+  } else if (action === "next-test" || action === "restart-test") {
+    startSelection(currentTestSelection(), action === "restart-test");
   } else if (action === "start-bank") {
     start(shuffle(questions.filter(question => Object.hasOwn(state.mistakes, question.id))), "bank");
   } else if (repeat) {
@@ -603,7 +685,24 @@ document.addEventListener("click", event => {
   }
 });
 
+document.addEventListener("input", event => {
+  const field = event.target;
+  if (field.id !== "custom-size" || !validSize(field.valueAsNumber)) return;
+  state.size = field.valueAsNumber;
+  save();
+  const remaining = remainingQuestions(topicPool(state.topics));
+  const startButton = main.querySelector('[data-action="start"]');
+  if (startButton) startButton.textContent = startLabel(numberOf(remaining, state.size));
+  for (const chip of main.querySelectorAll("[data-size]")) {
+    chip.setAttribute("aria-pressed", String(chip.dataset.size === String(state.size)));
+  }
+});
+
 document.addEventListener("change", event => {
+  if (event.target.id === "custom-size") {
+    event.target.value = state.size === "all" ? "" : state.size;
+    return;
+  }
   if (event.target.id === "progress-file") {
     const [file] = event.target.files;
     event.target.value = "";
