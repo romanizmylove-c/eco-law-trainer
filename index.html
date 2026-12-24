@@ -81,7 +81,12 @@ p,h1,h2,h3{margin:0}
 .ticket-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px}
 .ticket-choice{display:grid;gap:4px;text-align:left}
 .ticket-solved{color:var(--accent)}
-.ticket-statistics{margin-top:16px}
+.stats-switch{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.ticket-table-wrap{overflow:auto;margin-top:12px}
+.ticket-table{width:100%;border-collapse:collapse;font-size:.88rem;text-align:right}
+.ticket-table th,.ticket-table td{padding:9px 10px;border-bottom:1px solid var(--edge);white-space:nowrap}
+.ticket-table tr>*:first-child{position:sticky;left:0;background:var(--surface);text-align:left}
+.ticket-table thead th{color:var(--muted)}
 .retake-choice{margin-top:8px}
 .resume{border:1px solid var(--edge);background:var(--surface);padding:11px 17px;border-radius:14px;margin-bottom:22px}
 .footer{margin-top:29px;padding-block:16px 21px;border-top:1px solid var(--edge);display:flex;justify-content:space-between;gap:15px;font-size:.83rem;color:var(--muted)}
@@ -190,6 +195,7 @@ const storageKey = "eco-law-trainer-v1";
 const main = document.querySelector("#main");
 const themeButton = document.querySelector("#theme");
 let view = "setup";
+let statsView = "topics";
 let storageAvailable = true;
 let saved;
 try {
@@ -234,14 +240,24 @@ function validTopics(selection) {
     && new Set(selection).size === selection.length;
 }
 
-function recordTicketResult(data) {
+function recordTicketResult(data, newAttempt = false) {
   const session = data.session;
   if (session?.mode !== "ticket" || !session.items.length || session.items.some(item => item.choice === null)) return;
   const number = questionById.get(session.items[0].id).ticket;
   const correct = session.items.filter(item => item.choice === answerIndex(questionById.get(item.id))).length;
   const previous = data.ticketResults[number];
+  if (previous && !newAttempt) return;
   const bestCorrect = Math.max(correct, previous?.bestCorrect ?? previous?.correct ?? 0);
-  data.ticketResults[number] = {correct, total: session.items.length, bestCorrect};
+  data.ticketResults[number] = {
+    correct,
+    total: session.items.length,
+    bestCorrect,
+    attempts: [...ticketAttempts(previous), correct]
+  };
+}
+
+function ticketAttempts(result) {
+  return result ? result.attempts ?? [result.correct] : [];
 }
 
 function accuracy(result) {
@@ -305,7 +321,10 @@ function validBackup(data) {
         && result.total === ticketQuestions.filter(question => question.ticket === Number(number)).length
         && result.correct <= result.total
         && (result.bestCorrect === undefined || (natural(result.bestCorrect)
-          && result.bestCorrect >= result.correct && result.bestCorrect <= result.total))))) return false;
+          && result.bestCorrect >= result.correct && result.bestCorrect <= result.total))
+        && (result.attempts === undefined || (Array.isArray(result.attempts) && result.attempts.length > 0
+          && result.attempts.at(-1) === result.correct
+          && result.attempts.every(correct => natural(correct) && correct <= (result.bestCorrect ?? result.correct))))))) return false;
   if (backup.session === null) return true;
   const session = backup.session;
   if (!record(session) || !["test","bank","ticket"].includes(session.mode) || !Array.isArray(session.items)
@@ -562,17 +581,33 @@ function statisticRow(label, result) {
     </div><strong>${percentage(result?.correct ?? 0, result?.total ?? 0)}</strong></div>`;
 }
 
-function ticketStatisticRow(number) {
-  const outcome = state.ticketResults[number];
-  if (!outcome) return statisticRow("Билет " + number, outcome);
-  const {correct, total, bestCorrect = correct} = outcome;
-  return `<div class="stat-row row"><div><h3>Билет ${number}</h3>
-    <p class="quiet small">Последняя попытка · ${correct} из ${total}</p>
-    <p class="quiet small">Лучший результат · ${bestCorrect} из ${total} (${percentage(bestCorrect, total)})</p>
-    </div><strong aria-label="Последняя попытка · ${percentage(correct, total)}">${percentage(correct, total)}</strong></div>`;
+function ticketStatistics() {
+  const solvedTickets = Object.keys(state.ticketResults).length;
+  const columnCount = Math.max(3, ...Object.values(state.ticketResults).map(result => ticketAttempts(result).length));
+  const columns = Array.from({length: columnCount}, (_, index) => index);
+  const rows = rankedTickets().map(number => {
+    const outcome = state.ticketResults[number];
+    const attempts = ticketAttempts(outcome);
+    const total = outcome?.total ?? 0;
+    return `<tr><th scope="row">Билет ${number}</th>
+      ${columns.map(index => `<td>${percentage(attempts[index], attempts[index] === undefined ? 0 : total)}</td>`).join("")}
+      <td>${percentage(outcome?.bestCorrect ?? outcome?.correct, total)}</td>
+      <td><strong>${percentage(outcome?.correct, total)}</strong></td></tr>`;
+  }).join("");
+  return `<section class="card ticket-statistics" aria-labelledby="ticket-stats-title">
+    <h2 id="ticket-stats-title">Статистика по билетам</h2>
+    <p class="quiet small">Решено ${solvedTickets} из ${ticketNumbers.length} · сортировка по последней попытке</p>
+    <p class="quiet small">Для старых билетов первая запись — последний результат, сохранённый до появления истории.</p>
+    <div class="ticket-table-wrap" role="region" aria-label="Результаты попыток по билетам" tabindex="0">
+      <table class="ticket-table"><thead><tr><th scope="col">Билет</th>
+        ${columns.map(index => `<th scope="col">${index + 1}-я попытка</th>`).join("")}
+        <th scope="col">Лучший</th><th scope="col">Последний</th>
+      </tr></thead><tbody>${rows}</tbody></table>
+    </div>
+  </section>`;
 }
 
-function stats() {
+function topicStatistics() {
   const totals = {total: 0, correct: 0};
   for (const id of [...topicIds, "tickets"]) {
     totals.total += state.stats[id]?.total ?? 0;
@@ -581,17 +616,20 @@ function stats() {
   const topicRows = [...topicIds]
     .sort((a, b) => accuracy(state.stats[b]) - accuracy(state.stats[a]))
     .map(id => statisticRow(topicLabel(id), state.stats[id])).join("");
-  const ticketRows = rankedTickets().map(ticketStatisticRow).join("");
-  const solvedTickets = Object.keys(state.ticketResults).length;
-  return `<section class="view work"><div class="eyebrow">Прогресс</div><h1>Статистика</h1>
-    <p class="intro">Общий результат по тестам и повторениям.</p><div class="card">
+  return `<section class="card" aria-labelledby="topic-stats-title">
+    <h2 id="topic-stats-title">Общая статистика</h2>
+    <p class="intro small quiet">Общий результат по тестам и повторениям.</p>
     ${statCards(totals.total, totals.correct, "В банке ошибок", Object.keys(state.mistakes).length)}
-    <h2>По темам</h2><div class="stack">${topicRows}</div></div>
-    <section class="card ticket-statistics" aria-labelledby="ticket-stats-title">
-      <h2 id="ticket-stats-title">Статистика по билетам</h2>
-      <p class="quiet small">Решено ${solvedTickets} из ${ticketNumbers.length} · по проценту последней попытки</p>
-      <div class="stack">${ticketRows}</div>
-    </section>
+    <h3>По темам</h3><div class="stack">${topicRows}</div></section>`;
+}
+
+function stats() {
+  return `<section class="view work"><div class="eyebrow">Прогресс</div><h1>Статистика</h1>
+    <div class="stats-switch" role="group" aria-label="Вид статистики">
+      <button class="chip" data-stats-view="topics" aria-pressed="${statsView === "topics"}">Общая по темам</button>
+      <button class="chip" data-stats-view="tickets" aria-pressed="${statsView === "tickets"}">По билетам</button>
+    </div>
+    ${statsView === "tickets" ? ticketStatistics() : topicStatistics()}
     <details class="progress-transfer"><summary>Перенос прогресса</summary>
       <p class="quiet small">Сохраните файл прогресса и загрузите его в тренажёре на сайте или в другом браузере.</p>
       <div class="result-buttons">
@@ -740,7 +778,7 @@ function choose(choice) {
       }
     }
   }
-  recordTicketResult(state);
+  recordTicketResult(state, true);
   save();
   render("#feedback");
 }
@@ -770,6 +808,9 @@ document.addEventListener("click", event => {
     updateHeader();
   } else if (nav) {
     navigate(nav, nav === "quiz" ? (state.session.items[state.session.index]?.choice === null ? "#question-title" : "#feedback") : undefined);
+  } else if (button.dataset.statsView) {
+    statsView = button.dataset.statsView;
+    render(`[data-stats-view="${statsView}"]`);
   } else if (answer !== undefined) {
     choose(Number(answer));
   } else if (button.dataset.topic || button.dataset.size || action === "all-topics") {
