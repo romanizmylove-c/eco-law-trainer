@@ -239,7 +239,9 @@ function recordTicketResult(data) {
   if (session?.mode !== "ticket" || !session.items.length || session.items.some(item => item.choice === null)) return;
   const number = questionById.get(session.items[0].id).ticket;
   const correct = session.items.filter(item => item.choice === answerIndex(questionById.get(item.id))).length;
-  data.ticketResults[number] = {correct, total: session.items.length};
+  const previous = data.ticketResults[number];
+  const bestCorrect = Math.max(correct, previous?.bestCorrect ?? previous?.correct ?? 0);
+  data.ticketResults[number] = {correct, total: session.items.length, bestCorrect};
 }
 
 function accuracy(result) {
@@ -301,7 +303,9 @@ function validBackup(data) {
         ticketNumbers.includes(Number(number)) && String(Number(number)) === number
         && record(result) && natural(result.correct)
         && result.total === ticketQuestions.filter(question => question.ticket === Number(number)).length
-        && result.correct <= result.total))) return false;
+        && result.correct <= result.total
+        && (result.bestCorrect === undefined || (natural(result.bestCorrect)
+          && result.bestCorrect >= result.correct && result.bestCorrect <= result.total))))) return false;
   if (backup.session === null) return true;
   const session = backup.session;
   if (!record(session) || !["test","bank","ticket"].includes(session.mode) || !Array.isArray(session.items)
@@ -558,6 +562,16 @@ function statisticRow(label, result) {
     </div><strong>${percentage(result?.correct ?? 0, result?.total ?? 0)}</strong></div>`;
 }
 
+function ticketStatisticRow(number) {
+  const outcome = state.ticketResults[number];
+  if (!outcome) return statisticRow("Билет " + number, outcome);
+  const {correct, total, bestCorrect = correct} = outcome;
+  return `<div class="stat-row row"><div><h3>Билет ${number}</h3>
+    <p class="quiet small">Последняя попытка · ${correct} из ${total}</p>
+    <p class="quiet small">Лучший результат · ${bestCorrect} из ${total} (${percentage(bestCorrect, total)})</p>
+    </div><strong aria-label="Последняя попытка · ${percentage(correct, total)}">${percentage(correct, total)}</strong></div>`;
+}
+
 function stats() {
   const totals = {total: 0, correct: 0};
   for (const id of [...topicIds, "tickets"]) {
@@ -567,8 +581,7 @@ function stats() {
   const topicRows = [...topicIds]
     .sort((a, b) => accuracy(state.stats[b]) - accuracy(state.stats[a]))
     .map(id => statisticRow(topicLabel(id), state.stats[id])).join("");
-  const ticketRows = rankedTickets()
-    .map(number => statisticRow("Билет " + number, state.ticketResults[number])).join("");
+  const ticketRows = rankedTickets().map(ticketStatisticRow).join("");
   const solvedTickets = Object.keys(state.ticketResults).length;
   return `<section class="view work"><div class="eyebrow">Прогресс</div><h1>Статистика</h1>
     <p class="intro">Общий результат по тестам и повторениям.</p><div class="card">
@@ -576,7 +589,7 @@ function stats() {
     <h2>По темам</h2><div class="stack">${topicRows}</div></div>
     <section class="card ticket-statistics" aria-labelledby="ticket-stats-title">
       <h2 id="ticket-stats-title">Статистика по билетам</h2>
-      <p class="quiet small">Решено ${solvedTickets} из ${ticketNumbers.length} · результат последней попытки</p>
+      <p class="quiet small">Решено ${solvedTickets} из ${ticketNumbers.length} · по проценту последней попытки</p>
       <div class="stack">${ticketRows}</div>
     </section>
     <details class="progress-transfer"><summary>Перенос прогресса</summary>
