@@ -78,7 +78,10 @@ p,h1,h2,h3{margin:0}
 .own-size{justify-content:flex-start;margin:12px 0}
 .own-size input{width:120px}
 .result-remaining{margin-top:16px}
-.ticket-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px}
+.ticket-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px}
+.ticket-choice{display:grid;gap:4px;text-align:left}
+.ticket-solved{color:var(--accent)}
+.ticket-statistics{margin-top:16px}
 .resume{border:1px solid var(--edge);background:var(--surface);padding:11px 17px;border-radius:14px;margin-bottom:22px}
 .footer{margin-top:29px;padding-block:16px 21px;border-top:1px solid var(--edge);display:flex;justify-content:space-between;gap:15px;font-size:.83rem;color:var(--muted)}
 .work{max-width:880px;margin-inline:auto}
@@ -195,11 +198,12 @@ try {
 }
 const state = {
   theme: "dark", threshold: 3, topics: [...topicIds], size: 10,
-  mistakes: {}, stats: {}, session: null, ...saved
+  mistakes: {}, stats: {}, ticketResults: {}, session: null, ...saved
 };
 if (state.session?.items.some(item => !questionById.has(item.id))) state.session = null;
 migrateMistakes(state);
 restoreAnswered(state, saved?.answeredIds);
+recordTicketResult(state);
 
 function activeId(id) {
   return Object.hasOwn(mergedQuestions, id) ? mergedQuestions[id] : id;
@@ -227,6 +231,22 @@ function validSize(size) {
 function validTopics(selection) {
   return Array.isArray(selection) && selection.every(topic => topicIds.includes(topic))
     && new Set(selection).size === selection.length;
+}
+
+function recordTicketResult(data) {
+  const session = data.session;
+  if (session?.mode !== "ticket" || !session.items.length || session.items.some(item => item.choice === null)) return;
+  const number = questionById.get(session.items[0].id).ticket;
+  const correct = session.items.filter(item => item.choice === answerIndex(questionById.get(item.id))).length;
+  data.ticketResults[number] = {correct, total: session.items.length};
+}
+
+function accuracy(result) {
+  return result?.total ? result.correct / result.total : -1;
+}
+
+function rankedTickets() {
+  return [...ticketNumbers].sort((a, b) => accuracy(state.ticketResults[b]) - accuracy(state.ticketResults[a]) || a - b);
 }
 
 function exportProgress() {
@@ -275,6 +295,12 @@ function validBackup(data) {
   if (backup.answeredIds !== undefined && (!Array.isArray(backup.answeredIds)
       || backup.answeredIds.length > questionById.size
       || !backup.answeredIds.every(id => questionById.has(id)))) return false;
+  if (backup.ticketResults !== undefined && (!record(backup.ticketResults)
+      || !Object.entries(backup.ticketResults).every(([number, result]) =>
+        ticketNumbers.includes(Number(number)) && String(Number(number)) === number
+        && record(result) && natural(result.correct)
+        && result.total === ticketQuestions.filter(question => question.ticket === Number(number)).length
+        && result.correct <= result.total))) return false;
   if (backup.session === null) return true;
   const session = backup.session;
   if (!record(session) || !["test","bank","ticket"].includes(session.mode) || !Array.isArray(session.items)
@@ -312,6 +338,8 @@ async function importProgress(file) {
   }
   migrateMistakes(state);
   restoreAnswered(state, data.state.answeredIds);
+  state.ticketResults = data.state.ticketResults ?? {};
+  recordTicketResult(state);
   save();
   render();
   const status = main.querySelector("#transfer-status");
@@ -479,7 +507,15 @@ function tickets() {
     <p class="intro">${ticketNumbers.length} билетов из PDF · по 10 заданий · ответы по выделениям в файле</p>
     ${state.session?.mode === "ticket" ? resumeBanner() : ""}
     <div class="card ticket-grid" aria-label="Номер билета">
-      ${ticketNumbers.map(number => `<button class="ghost" data-ticket="${number}">Билет ${number}</button>`).join("")}
+      ${rankedTickets().map(number => {
+        const outcome = state.ticketResults[number];
+        return `<button class="ghost ticket-choice" data-ticket="${number}">
+          <strong>Билет ${number}</strong>
+          <span class="small ${outcome ? "ticket-solved" : "quiet"}">${outcome
+            ? "Решён · " + outcome.correct + " из " + outcome.total
+            : "Не решён"}</span>
+        </button>`;
+      }).join("")}
     </div></section>`;
 }
 
@@ -513,19 +549,33 @@ function statCards(total, correct, thirdLabel, thirdValue) {
     <div class="stat"><strong>${thirdValue}</strong><span class="quiet small">${thirdLabel}</span></div></div>`;
 }
 
+function statisticRow(label, result) {
+  return `<div class="stat-row row"><div><h3>${label}</h3>
+    <p class="quiet small">${result?.total ? result.correct + " из " + result.total + " верно" : "Нет результата"}</p>
+    </div><strong>${percentage(result?.correct ?? 0, result?.total ?? 0)}</strong></div>`;
+}
+
 function stats() {
-  const totals = { total: 0, correct: 0 };
-  const rows = [...topicIds, "tickets"].map(id => {
-    const { total = 0, correct = 0 } = state.stats[id] ?? {};
-    totals.total += total;
-    totals.correct += correct;
-    return `<div class="stat-row row"><div><h3>${topicLabel(id)}</h3>
-      <p class="quiet small">${correct} из ${total} верно</p></div><strong>${percentage(correct,total)}</strong></div>`;
-  }).join("");
+  const totals = {total: 0, correct: 0};
+  for (const id of [...topicIds, "tickets"]) {
+    totals.total += state.stats[id]?.total ?? 0;
+    totals.correct += state.stats[id]?.correct ?? 0;
+  }
+  const topicRows = [...topicIds]
+    .sort((a, b) => accuracy(state.stats[b]) - accuracy(state.stats[a]))
+    .map(id => statisticRow(topicLabel(id), state.stats[id])).join("");
+  const ticketRows = rankedTickets()
+    .map(number => statisticRow("Билет " + number, state.ticketResults[number])).join("");
+  const solvedTickets = Object.keys(state.ticketResults).length;
   return `<section class="view work"><div class="eyebrow">Прогресс</div><h1>Статистика</h1>
     <p class="intro">Общий результат по тестам и повторениям.</p><div class="card">
     ${statCards(totals.total, totals.correct, "В банке ошибок", Object.keys(state.mistakes).length)}
-    <div class="stack">${rows}</div></div>
+    <h2>По темам</h2><div class="stack">${topicRows}</div></div>
+    <section class="card ticket-statistics" aria-labelledby="ticket-stats-title">
+      <h2 id="ticket-stats-title">Статистика по билетам</h2>
+      <p class="quiet small">Решено ${solvedTickets} из ${ticketNumbers.length} · результат последней попытки</p>
+      <div class="stack">${ticketRows}</div>
+    </section>
     <details class="progress-transfer"><summary>Перенос прогресса</summary>
       <p class="quiet small">Сохраните файл прогресса и загрузите его в тренажёре на сайте или в другом браузере.</p>
       <div class="result-buttons">
@@ -600,7 +650,7 @@ function result() {
     <div class="result-buttons">
       ${nextCount ? `<button class="primary" data-action="next-test">Следующий тест · ${nextCount} →</button>`
         : selection ? '<button class="primary" data-action="restart-test">Начать эти темы заново →</button>' : ""}
-      ${ticket && ticketNumbers.includes(ticket + 1) ? `<button class="primary" data-ticket="${ticket + 1}">Билет ${ticket + 1} →</button>` : ""}
+      ${ticket && ticketNumbers.includes(ticket + 1) ? `<button class="primary" data-ticket="${ticket + 1}">Следующий билет · ${ticket + 1} →</button>` : ""}
       ${ticket ? '<button class="ghost" data-nav="tickets">К билетам</button>'
         : '<button class="ghost" data-nav="setup">Настроить новый тест</button>'}
       <button class="ghost" data-nav="bank">Банк ошибок →</button></div></div></section>`;
@@ -671,6 +721,7 @@ function choose(choice) {
       }
     }
   }
+  recordTicketResult(state);
   save();
   render("#feedback");
 }
