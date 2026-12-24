@@ -82,6 +82,7 @@ p,h1,h2,h3{margin:0}
 .ticket-choice{display:grid;gap:4px;text-align:left}
 .ticket-solved{color:var(--accent)}
 .ticket-statistics{margin-top:16px}
+.retake-choice{margin-top:8px}
 .resume{border:1px solid var(--edge);background:var(--surface);padding:11px 17px;border-radius:14px;margin-bottom:22px}
 .footer{margin-top:29px;padding-block:16px 21px;border-top:1px solid var(--edge);display:flex;justify-content:space-between;gap:15px;font-size:.83rem;color:var(--muted)}
 .work{max-width:880px;margin-inline:auto}
@@ -498,6 +499,8 @@ function setup() {
       ${restart
         ? '<button class="primary full" data-action="restart-setup">Начать выбранные темы заново →</button>'
         : `<button class="primary full" data-action="start" ${!count ? "disabled" : ""}>${startLabel(count)}</button>`}
+      ${remaining.length < pool.length
+        ? '<button class="ghost full retake-choice" data-action="start-with-repeats">Собрать тест с повторами</button>' : ""}
     </section>
   </div>${resumeBanner()}`;
 }
@@ -507,7 +510,7 @@ function tickets() {
     <p class="intro">${ticketNumbers.length} билетов из PDF · по 10 заданий · ответы по выделениям в файле</p>
     ${state.session?.mode === "ticket" ? resumeBanner() : ""}
     <div class="card ticket-grid" aria-label="Номер билета">
-      ${rankedTickets().map(number => {
+      ${ticketNumbers.map(number => {
         const outcome = state.ticketResults[number];
         return `<button class="ghost ticket-choice" data-ticket="${number}">
           <strong>Билет ${number}</strong>
@@ -636,6 +639,18 @@ function result() {
     <h1 tabindex="-1" id="result-title">${ticket ? "Результат · билет " + ticket : "Результат"}</h1>
     <p class="intro">${scored.length ? `${scored.length - errors.length} из ${scored.length} верно` : "Оцениваемых заданий в этом тесте нет"}${reviewed ? " · без оценки " + reviewed : ""}</p>
     <div class="card">${statCards(scored.length, scored.length - errors.length, "Ошибок в тесте", errors.length)}
+    ${selection ? `<p class="quiet small result-remaining">${remaining
+      ? "Осталось без повторений · " + questionCount(remaining)
+      : "Все вопросы по выбранным темам пройдены."}</p>` : ""}
+    <div class="result-buttons">
+      ${nextCount ? `<button class="primary" data-action="next-test">Следующий тест · ${nextCount} →</button>`
+        : selection ? '<button class="primary" data-action="restart-test">Начать эти темы заново →</button>' : ""}
+      ${ticket && ticketNumbers.includes(ticket + 1) ? `<button class="primary" data-ticket="${ticket + 1}">Следующий билет · ${ticket + 1} →</button>` : ""}
+      ${selection ? `<button class="ghost" data-action="repeat-test">Повторить тест · ${questionCount(items.length)}</button>` : ""}
+      ${ticket ? `<button class="ghost" data-ticket="${ticket}">Решить билет заново</button>` : ""}
+      ${ticket ? '<button class="ghost" data-nav="tickets">К билетам</button>'
+        : '<button class="ghost" data-nav="setup">Настроить новый тест</button>'}
+      <button class="ghost" data-nav="bank">Банк ошибок →</button></div>
     ${errors.length ? `<h2>Разбор ошибок</h2><div class="stack">${errors.map(item => {
       const question = questionById.get(item.id);
       return `<details><summary>${h(question.prompt)}</summary>
@@ -644,16 +659,7 @@ function result() {
         ${question.note ? `<p class="quiet small">${h(question.note)}</p>` : ""}
         <p class="small">${sourceLink(question)}</p></details>`;
     }).join("")}</div>` : ""}
-    ${selection ? `<p class="quiet small result-remaining">${remaining
-      ? "Осталось без повторений · " + questionCount(remaining)
-      : "Все вопросы по выбранным темам пройдены."}</p>` : ""}
-    <div class="result-buttons">
-      ${nextCount ? `<button class="primary" data-action="next-test">Следующий тест · ${nextCount} →</button>`
-        : selection ? '<button class="primary" data-action="restart-test">Начать эти темы заново →</button>' : ""}
-      ${ticket && ticketNumbers.includes(ticket + 1) ? `<button class="primary" data-ticket="${ticket + 1}">Следующий билет · ${ticket + 1} →</button>` : ""}
-      ${ticket ? '<button class="ghost" data-nav="tickets">К билетам</button>'
-        : '<button class="ghost" data-nav="setup">Настроить новый тест</button>'}
-      <button class="ghost" data-nav="bank">Банк ошибок →</button></div></div></section>`;
+</div></section>`;
 }
 
 function render(focusSelector) {
@@ -757,6 +763,13 @@ document.addEventListener("click", event => {
     editSetup(button);
   } else if (action === "start" || action === "restart-setup") {
     startSelection({topics: [...state.topics], size: state.size}, action === "restart-setup");
+  } else if (action === "start-with-repeats") {
+    const selection = {topics: [...state.topics], size: state.size};
+    const pool = topicPool(selection.topics);
+    start(pick(pool, numberOf(pool, selection.size)), "test", selection);
+  } else if (action === "repeat-test" && state.session?.mode === "test" && !ongoing()) {
+    const pool = state.session.items.map(item => questionById.get(item.id));
+    start(pool, "test", currentTestSelection());
   } else if (action === "next-test" || action === "restart-test") {
     startSelection(currentTestSelection(), action === "restart-test");
   } else if (button.dataset.ticket) {
